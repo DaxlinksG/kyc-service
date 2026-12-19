@@ -38,7 +38,7 @@ export function HandoffStep({ client, link, onContinueHere, onPhoneStarted, onFi
   cbs.current = { onPhoneStarted, onFinished };
 
   const qrSvg = useMemo(() => {
-    const qr = qrcode(0, 'M');
+    const qr = qrcode(0, 'L');
     qr.addData(link);
     qr.make();
     return qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
