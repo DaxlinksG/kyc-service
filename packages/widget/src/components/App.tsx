@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { SessionClient, type KycCheck } from '../api/sessionClient.js';
 import { WelcomeStep } from './WelcomeStep.js';
+import { HandoffStep, shouldOfferPhoneHandoff } from './HandoffStep.js';
 import { DocumentStep } from './DocumentStep.js';
 import { SelfieStep } from './SelfieStep.js';
 import { AddressStep } from './AddressStep.js';
@@ -8,7 +9,7 @@ import { ProcessingStep } from './ProcessingStep.js';
 import { ResultStep } from './ResultStep.js';
 import '../styles/widget.css';
 
-type Step = 'loading' | 'welcome' | 'document' | 'selfie' | 'address' | 'processing' | 'result';
+type Step = 'loading' | 'handoff' | 'welcome' | 'document' | 'selfie' | 'address' | 'processing' | 'result';
 
 const CHECK_TO_STEP: Record<KycCheck, Step> = {
   document: 'document',
@@ -50,7 +51,12 @@ export function App({ sessionToken, apiBaseUrl, onComplete, onError }: AppProps)
         const sessionChecks = status.checks?.length ? status.checks : (['document', 'liveness', 'address'] as KycCheck[]);
         setChecks(sessionChecks);
         setTestMode(!!status.test_mode);
-        const flow: Step[] = ['welcome', ...sessionChecks.map((c) => CHECK_TO_STEP[c]), 'processing', 'result'];
+        // On a computer, a fresh session first offers to move to the phone.
+        const handoff = status.state === 'created' && shouldOfferPhoneHandoff();
+        const flow: Step[] = [
+          ...(handoff ? (['handoff'] as Step[]) : []),
+          'welcome', ...sessionChecks.map((c) => CHECK_TO_STEP[c]), 'processing', 'result',
+        ];
         setSteps(flow);
         if (TERMINAL.has(status.state)) {
           setResult({ state: status.state, score: status.risk_score?.score, reason: status.risk_score?.reason });
@@ -76,6 +82,8 @@ export function App({ sessionToken, apiBaseUrl, onComplete, onError }: AppProps)
 
   const step = steps[stepIndex] ?? 'loading';
   const progressSteps = steps.filter((s) => s === 'document' || s === 'selfie' || s === 'address');
+
+  const phoneLink = `${apiBaseUrl.replace(/\/$/, '')}/verify?session_token=${encodeURIComponent(sessionToken)}`;
 
   const advance = () => {
     if (stepIndex < steps.length - 1) setStepIndex((i) => i + 1);
@@ -116,6 +124,15 @@ export function App({ sessionToken, apiBaseUrl, onComplete, onError }: AppProps)
           <div className="kyc-result-center">
             <div className="kyc-spinner" />
           </div>
+        )}
+        {step === 'handoff' && (
+          <HandoffStep
+            client={client}
+            link={phoneLink}
+            onContinueHere={advance}
+            onPhoneStarted={() => undefined}
+            onFinished={showResult}
+          />
         )}
         {step === 'welcome' && <WelcomeStep checks={checks} onNext={advance} />}
         {step === 'document' && <DocumentStep client={client} apiBaseUrl={apiBaseUrl} onNext={advance} onError={onError} />}

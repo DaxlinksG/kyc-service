@@ -316,3 +316,35 @@
   border-radius: 12px;
   margin: 16px;
 }
+
+/* ── Phone handoff (computer only) ──────────────────────────────────────── */
+.kyc-handoff { display: flex; flex-direction: column; flex: 1; text-align: center; }
+.kyc-handoff h2 { font-size: 20px; font-weight: 700; color: var(--kyc-text); }
+.kyc-handoff > p { margin-top: 8px; font-size: 14px; color: var(--kyc-text-muted); line-height: 1.5; }
+.kyc-handoff-qr {
+  width: 232px; height: 232px; margin: 20px auto 0; padding: 8px;
+  background: #fff; border: 1px solid var(--kyc-border); border-radius: 12px;
+}
+.kyc-handoff-qr svg { display: block; width: 100%; height: 100%; }
+.kyc-handoff-steps {
+  margin: 16px auto 0; padding-left: 18px; text-align: left; display: inline-block;
+  font-size: 13px; color: var(--kyc-text-muted); line-height: 1.7;
+}
+.kyc-widget-root .kyc-handoff-steps { padding-left: 18px; }
+.kyc-handoff-link { display: flex; gap: 8px; margin-top: 18px; }
+.kyc-handoff-link input {
+  flex: 1; min-width: 0; padding: 0 12px; min-height: 48px;
+  font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--kyc-text);
+  background: var(--kyc-surface); border: 1px solid var(--kyc-border); border-radius: 10px;
+}
+.kyc-handoff-link .kyc-btn { flex: none; }
+.kyc-handoff-wait {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  margin-top: 14px; font-size: 12px; color: var(--kyc-text-muted);
+}
+.kyc-handoff-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--kyc-success);
+  animation: kyc-handoff-pulse 1.6s ease-in-out infinite;
+}
+@keyframes kyc-handoff-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .kyc-handoff-dot { animation: none; } }
