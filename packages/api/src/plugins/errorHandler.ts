@@ -21,6 +21,13 @@ export default fp(async function errorHandlerPlugin(app: FastifyInstance) {
       });
     }
 
+    // Fastify JSON-schema validation (body/params/query) — a client error, not a 500.
+    if ((error as any).validation) {
+      return reply.status(422).send({
+        error: { code: 'VALIDATION_ERROR', message: error.message },
+      });
+    }
+
     // Rate limit errors from @fastify/rate-limit
     if (error.statusCode === 429) {
       return reply.status(429).send({

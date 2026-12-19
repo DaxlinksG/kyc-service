@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'crypto';
 import { env } from '../config/env.js';
+import { TEST_KEY_PREFIX } from '../config/constants.js';
 
 export interface SessionTokenPayload {
   sub: string;       // session id
@@ -30,11 +31,15 @@ export function hashSessionToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
-/** Generate a new API key in the format kyc_live_<48hex>. */
-export function generateApiKey(): { raw: string; prefix: string; hash: string } {
+/**
+ * Generate a new API key: kyc_live_<48hex> (live) or kyc_test_<48hex> (test).
+ * Both prefixes are the same length, so prefix lookup in auth works for either.
+ */
+export function generateApiKey(mode: 'live' | 'test' = 'live'): { raw: string; prefix: string; hash: string } {
+  const keyPrefix = mode === 'test' ? TEST_KEY_PREFIX : env.API_KEY_PREFIX;
   const secret = randomBytes(24).toString('hex');
-  const raw = `${env.API_KEY_PREFIX}${secret}`;
-  const prefix = raw.slice(0, env.API_KEY_PREFIX.length + 8);
+  const raw = `${keyPrefix}${secret}`;
+  const prefix = raw.slice(0, keyPrefix.length + 8);
   const salt = randomBytes(16);
   const hash = `${salt.toString('hex')}:${scryptSync(raw, salt, 32).toString('hex')}`;
   return { raw, prefix, hash };

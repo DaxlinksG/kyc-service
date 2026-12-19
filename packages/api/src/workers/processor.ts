@@ -9,6 +9,8 @@ import { PepSyncService } from '../services/PepSyncService.js';
 import { FaceIndexService } from '../services/FaceIndexService.js';
 import { SessionService } from '../services/SessionService.js';
 import { WebhookService } from '../services/WebhookService.js';
+import { TestModeService } from '../services/TestModeService.js';
+import { sessionChecks } from '../services/SessionService.js';
 import { enqueueJob } from './queue.js';
 import { getDb } from '../db/client.js';
 import type { DbSession } from '../db/schema.js';
@@ -23,9 +25,14 @@ const pepService = new PepScreeningService();
 const pepSyncService = new PepSyncService();
 const faceIndexService = new FaceIndexService();
 const webhookService = new WebhookService();
+const testMode = new TestModeService();
 
 export function registerAllProcessors(): void {
   registerProcessor('PROCESS_DOCUMENT', async ({ documentId, sessionId }) => {
+    if (testMode.isTestSession(sessionId as string)) {
+      try { testMode.completeDocument(documentId as string); } finally { checkAndScoreIfReady(sessionId as string); }
+      return;
+    }
     try {
       await documentService.process(documentId as string);
       const db = getDb();
@@ -44,6 +51,10 @@ export function registerAllProcessors(): void {
   });
 
   registerProcessor('PROCESS_SELFIE', async ({ selfieId, sessionId }) => {
+    if (testMode.isTestSession(sessionId as string)) {
+      try { testMode.completeSelfie(selfieId as string, sessionId as string); } finally { checkAndScoreIfReady(sessionId as string); }
+      return;
+    }
     try {
       await livenessService.process(selfieId as string, sessionId as string);
     } finally {
@@ -52,6 +63,10 @@ export function registerAllProcessors(): void {
   });
 
   registerProcessor('PROCESS_ADDRESS', async ({ addressId, sessionId }) => {
+    if (testMode.isTestSession(sessionId as string)) {
+      try { testMode.completeAddress(addressId as string); } finally { checkAndScoreIfReady(sessionId as string); }
+      return;
+    }
     try {
       await addressService.process(addressId as string);
     } finally {
@@ -64,8 +79,9 @@ export function registerAllProcessors(): void {
     const result = riskService.score(id);
     sessionService.transition(id, result.decision);
 
-    // If approved: record identity for reuse + index face for dedup
-    if (result.decision === 'approved') {
+    // If approved: record identity for reuse + index face for dedup.
+    // Never for test sessions — fixtures must not pollute live identity data.
+    if (result.decision === 'approved' && !testMode.isTestSession(id)) {
       const db = getDb();
       const session = db.prepare('SELECT merchant_id FROM sessions WHERE id = ?').get(id) as { merchant_id: string } | undefined;
       if (session) {
@@ -139,10 +155,19 @@ function checkAndScoreIfReady(sessionId: string): void {
   const selfieTerminal = db.prepare("SELECT 1 FROM selfie_checks WHERE session_id = ? AND status IN ('DONE','FAILED')").get(sessionId);
   const addressTerminal = db.prepare("SELECT 1 FROM address_checks WHERE session_id = ? AND status IN ('DONE','FAILED')").get(sessionId);
 
-  if (!docExists || docPending || !selfieTerminal || !addressTerminal) return;
+  // Only wait for the steps this session actually runs.
+  const checks = sessionChecks(session);
+  if (checks.includes('document') && (!docExists || docPending)) return;
+  if (!selfieTerminal) return;
+  if (checks.includes('address') && !addressTerminal) return;
 
-  // If PEP screening is enabled, also wait for the pep_check to complete
-  if (session.pep_screening_enabled) {
+  // Already scored (e.g. a late duplicate job) — never re-score a decided session.
+  if (!['created', 'document_submitted', 'selfie_submitted', 'address_submitted'].includes(session.state)) return;
+
+  // If PEP screening is enabled, also wait for the pep_check to complete.
+  // PEP needs a name from the ID, so it only runs for sessions with a document,
+  // and never in test mode.
+  if (session.pep_screening_enabled && checks.includes('document') && session.test_mode !== 1) {
     const pepTerminal = db.prepare("SELECT 1 FROM pep_checks WHERE session_id = ? AND status IN ('DONE','FAILED')").get(sessionId);
     if (!pepTerminal) return;
   }

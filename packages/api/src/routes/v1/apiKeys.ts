@@ -8,6 +8,7 @@ import { ForbiddenError } from '../../types/errors.js';
 const createKeySchema = z.object({
   merchant_id: z.string(),
   name: z.string().optional(),
+  mode: z.enum(['live', 'test']).optional(),
 });
 
 export default async function apiKeyRoutes(app: FastifyInstance) {
@@ -25,6 +26,7 @@ export default async function apiKeyRoutes(app: FastifyInstance) {
         properties: {
           merchant_id: { type: 'string', description: 'The merchant to issue the key for', example: 'acme-corp' },
           name: { type: 'string', description: 'Optional label for this key (e.g. "production", "staging")', example: 'production' },
+          mode: { type: 'string', enum: ['live', 'test'], default: 'live', description: '`test` issues a `kyc_test_` key: sessions created with it never call AWS or OCR and return fixture results — for integration testing.' },
         },
       },
       response: {
@@ -35,6 +37,7 @@ export default async function apiKeyRoutes(app: FastifyInstance) {
             id: { type: 'string', example: 'key_abc123xyz456' },
             api_key: { type: 'string', description: '⚠️ Shown only once. Begins with `kyc_live_`.', example: 'kyc_live_a1b2c3d4e5f6...' },
             prefix: { type: 'string', example: 'kyc_live_a1b2' },
+            mode: { type: 'string', enum: ['live', 'test'] },
             merchant_id: { type: 'string', example: 'acme-corp' },
           },
         },
@@ -55,18 +58,20 @@ export default async function apiKeyRoutes(app: FastifyInstance) {
       );
     }
 
-    const { raw, prefix, hash } = generateApiKey();
+    const mode = body.mode ?? 'live';
+    const { raw, prefix, hash } = generateApiKey(mode);
     const keyId = `key_${nanoid(12)}`;
 
     db.prepare(`
-      INSERT INTO api_keys (id, merchant_id, key_hash, key_prefix, name)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(keyId, body.merchant_id, hash, prefix, body.name ?? null);
+      INSERT INTO api_keys (id, merchant_id, key_hash, key_prefix, name, mode)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(keyId, body.merchant_id, hash, prefix, body.name ?? null, mode);
 
     return reply.status(201).send({
       id: keyId,
       api_key: raw, // Only shown once
       prefix,
+      mode,
       merchant_id: body.merchant_id,
     });
   });

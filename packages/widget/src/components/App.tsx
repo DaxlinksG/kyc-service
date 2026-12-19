@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { SessionClient } from '../api/sessionClient.js';
+import React, { useEffect, useRef, useState } from 'react';
+import { SessionClient, type KycCheck } from '../api/sessionClient.js';
 import { WelcomeStep } from './WelcomeStep.js';
 import { DocumentStep } from './DocumentStep.js';
 import { SelfieStep } from './SelfieStep.js';
@@ -8,9 +8,14 @@ import { ProcessingStep } from './ProcessingStep.js';
 import { ResultStep } from './ResultStep.js';
 import '../styles/widget.css';
 
-type Step = 'welcome' | 'document' | 'selfie' | 'address' | 'processing' | 'result';
-const STEPS: Step[] = ['welcome', 'document', 'selfie', 'address', 'processing', 'result'];
-const PROGRESS_STEPS: Step[] = ['document', 'selfie', 'address'];
+type Step = 'loading' | 'welcome' | 'document' | 'selfie' | 'address' | 'processing' | 'result';
+
+const CHECK_TO_STEP: Record<KycCheck, Step> = {
+  document: 'document',
+  liveness: 'selfie',
+  address: 'address',
+};
+const TERMINAL = new Set(['approved', 'rejected', 'manual_review', 'expired']);
 
 interface AppProps {
   sessionToken: string;
@@ -20,32 +25,76 @@ interface AppProps {
 }
 
 export function App({ sessionToken, apiBaseUrl, onComplete, onError }: AppProps) {
+  const [steps, setSteps] = useState<Step[]>(['loading']);
   const [stepIndex, setStepIndex] = useState(0);
+  const [checks, setChecks] = useState<KycCheck[]>(['document', 'liveness', 'address']);
+  const [testMode, setTestMode] = useState(false);
   const [result, setResult] = useState<{ state: string; score?: number; reason?: string } | null>(null);
+
+  // The host re-renders with fresh callbacks; keep the latest without re-running effects.
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
 
   const client = React.useMemo(
     () => new SessionClient(sessionToken, apiBaseUrl),
     [sessionToken, apiBaseUrl],
   );
 
-  const step = STEPS[stepIndex]!;
+  // Ask the server which steps this session runs, and resume a finished or
+  // in-flight session instead of restarting it.
+  useEffect(() => {
+    let cancelled = false;
+    client.getStatus()
+      .then((status) => {
+        if (cancelled) return;
+        const sessionChecks = status.checks?.length ? status.checks : (['document', 'liveness', 'address'] as KycCheck[]);
+        setChecks(sessionChecks);
+        setTestMode(!!status.test_mode);
+        const flow: Step[] = ['welcome', ...sessionChecks.map((c) => CHECK_TO_STEP[c]), 'processing', 'result'];
+        setSteps(flow);
+        if (TERMINAL.has(status.state)) {
+          setResult({ state: status.state, score: status.risk_score?.score, reason: status.risk_score?.reason });
+          setStepIndex(flow.indexOf('result'));
+        } else if (status.state === 'processing' || status.state === 'address_submitted') {
+          setStepIndex(flow.indexOf('processing'));
+        } else if (status.state === 'document_submitted' && flow.includes('selfie')) {
+          // ID already uploaded (e.g. the page was reloaded) — continue at liveness.
+          setStepIndex(flow.indexOf('selfie'));
+        } else {
+          setStepIndex(0);
+        }
+      })
+      .catch((err: Error) => {
+        if (cancelled) return;
+        // Fall back to the full flow; uploads will surface any real error.
+        onErrorRef.current(err.message);
+        setSteps(['welcome', 'document', 'selfie', 'address', 'processing', 'result']);
+        setStepIndex(0);
+      });
+    return () => { cancelled = true; };
+  }, [client]);
+
+  const step = steps[stepIndex] ?? 'loading';
+  const progressSteps = steps.filter((s) => s === 'document' || s === 'selfie' || s === 'address');
 
   const advance = () => {
-    if (stepIndex < STEPS.length - 1) setStepIndex((i) => i + 1);
+    if (stepIndex < steps.length - 1) setStepIndex((i) => i + 1);
   };
 
   const showResult = (state: string, score?: number, reason?: string) => {
     setResult({ state, score, reason });
-    setStepIndex(STEPS.indexOf('result'));
+    setStepIndex(steps.indexOf('result'));
     onComplete(state);
   };
 
   return (
     <div className="kyc-container">
-      {PROGRESS_STEPS.includes(step) && (
+      {testMode && <div className="kyc-test-banner">Test mode — no real checks run</div>}
+
+      {progressSteps.length > 1 && progressSteps.includes(step) && (
         <div className="kyc-step-indicator">
-          {PROGRESS_STEPS.map((s, i) => {
-            const currentIdx = PROGRESS_STEPS.indexOf(step);
+          {progressSteps.map((s, i) => {
+            const currentIdx = progressSteps.indexOf(step);
             const isDone = i < currentIdx;
             const isActive = i === currentIdx;
             return (
@@ -53,7 +102,7 @@ export function App({ sessionToken, apiBaseUrl, onComplete, onError }: AppProps)
                 <div className={`kyc-step-dot ${isDone ? 'done' : isActive ? 'active' : ''}`}>
                   {isDone ? '✓' : i + 1}
                 </div>
-                {i < PROGRESS_STEPS.length - 1 && (
+                {i < progressSteps.length - 1 && (
                   <div className={`kyc-step-line ${isDone ? 'done' : ''}`} />
                 )}
               </React.Fragment>
@@ -63,7 +112,12 @@ export function App({ sessionToken, apiBaseUrl, onComplete, onError }: AppProps)
       )}
 
       <div className="kyc-body">
-        {step === 'welcome' && <WelcomeStep onNext={advance} />}
+        {step === 'loading' && (
+          <div className="kyc-result-center">
+            <div className="kyc-spinner" />
+          </div>
+        )}
+        {step === 'welcome' && <WelcomeStep checks={checks} onNext={advance} />}
         {step === 'document' && <DocumentStep client={client} apiBaseUrl={apiBaseUrl} onNext={advance} onError={onError} />}
         {step === 'selfie' && <SelfieStep client={client} onNext={advance} onError={onError} />}
         {step === 'address' && <AddressStep client={client} onNext={advance} onError={onError} />}

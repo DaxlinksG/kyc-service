@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { SessionService } from '../../services/SessionService.js';
+import { SessionService, normaliseChecks, sessionChecks } from '../../services/SessionService.js';
 import { RiskScoringService } from '../../services/RiskScoringService.js';
 import { getDb } from '../../db/client.js';
 import type { DbDocument, DbSelfieCheck, DbAddressCheck, DbPepCheck } from '../../db/schema.js';
@@ -13,6 +13,7 @@ const createSessionSchema = z.object({
   external_id: z.string().optional(),
   metadata: z.record(z.unknown()).optional(),
   redirect_url: z.string().url().optional(),
+  checks: z.array(z.string()).optional(),
 });
 
 const sessionResponseSchema = {
@@ -22,6 +23,8 @@ const sessionResponseSchema = {
     session_token: { type: 'string', description: 'Pass this to your frontend widget or upload calls. Expires in 2 hours.' },
     expires_at: { type: 'number', example: 1780180945 },
     widget_url: { type: 'string', example: 'https://kyc.zeehfi.ca/widget?token=eyJ...' },
+    checks: { type: 'array', items: { type: 'string' }, example: ['document', 'liveness'] },
+    test_mode: { type: 'boolean' },
   },
 };
 
@@ -39,7 +42,7 @@ const sessionDetailSchema = {
     created_at: { type: 'number', description: 'Unix timestamp.' },
     updated_at: { type: 'number', description: 'Unix timestamp of last state change.' },
     expires_at: { type: 'number', description: 'Unix timestamp. Session token is invalid after this.' },
-    metadata: { type: 'object', nullable: true, description: 'Arbitrary JSON stored at session creation.' },
+    metadata: { type: 'object', nullable: true, additionalProperties: true, description: 'Arbitrary JSON stored at session creation.' },
     identity_reused: {
       type: 'boolean',
       description: 'True when this session matched a previously approved identity — document and address steps were auto-approved, only liveness was required.',
@@ -54,6 +57,23 @@ const sessionDetailSchema = {
       nullable: true,
       description: 'ID of the verification link that created this session, if opened via a no-code link.',
     },
+    checks: {
+      type: 'array',
+      items: { type: 'string', enum: ['document', 'liveness', 'address'] },
+      description: 'Steps this session runs.',
+    },
+    test_mode: { type: 'boolean', description: 'True for sessions created with a `kyc_test_` key — results are fixtures.' },
+    review: {
+      type: 'object',
+      nullable: true,
+      description: 'Present once a reviewer decided a `manual_review` session. `state` already reflects this decision; `risk_score` stays the automated result.',
+      properties: {
+        decision: { type: 'string', enum: ['approved', 'rejected'] },
+        reason: { type: 'string', nullable: true },
+        actor: { type: 'string', nullable: true },
+        reviewed_at: { type: 'number' },
+      },
+    },
     document_check: {
       type: 'object',
       nullable: true,
@@ -66,6 +86,7 @@ const sessionDetailSchema = {
         parsed: {
           type: 'object',
           nullable: true,
+          additionalProperties: true,
           description: 'Extracted fields: fullName, dateOfBirth, documentNumber, expiryDate, nationality, mrzDetected.',
         },
       },
@@ -93,6 +114,7 @@ const sessionDetailSchema = {
         parsed: {
           type: 'object',
           nullable: true,
+          additionalProperties: true,
           description: 'Extracted fields: fullName, address, documentDate.',
         },
       },
@@ -110,8 +132,8 @@ const sessionDetailSchema = {
           properties: {
             documentConfidence: { type: 'number' },
             livenessScore: { type: 'number' },
-            matchScore: { type: 'number' },
-            addressNameMatch: { type: 'number' },
+            matchScore: { type: 'number', nullable: true, description: 'Null when the session has no document to match against.' },
+            addressNameMatch: { type: 'number', nullable: true },
             hardFails: { type: 'array', items: { type: 'string' }, description: 'List of hard-fail conditions that forced score to 0.' },
           },
         },
@@ -159,6 +181,12 @@ export default async function sessionRoutes(app: FastifyInstance) {
             description: 'URL to redirect the user to after the widget completes.',
             example: 'https://your-app.com/onboarding/complete',
           },
+          checks: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Steps to run (`document`, `liveness`, `address`). `liveness` is always required; `address` needs `document`. Omit for the full flow. Examples: `["liveness"]`, `["document","liveness"]`, `["document","liveness","address"]`.',
+            example: ['document', 'liveness'],
+          },
         },
         required: [],
       },
@@ -171,11 +199,14 @@ export default async function sessionRoutes(app: FastifyInstance) {
     },
   }, async (request, reply) => {
     const body = createSessionSchema.parse(request.body);
+    const checks = normaliseChecks(body.checks);
     const result = sessionService.create({
       merchantId: request.merchantId!,
       externalId: body.externalId ?? body.external_id,
       metadata: body.metadata,
       redirectUrl: body.redirect_url,
+      checks,
+      testMode: request.apiKeyMode === 'test',
     });
 
     return reply.status(201).send({
@@ -183,6 +214,8 @@ export default async function sessionRoutes(app: FastifyInstance) {
       session_token: result.sessionToken,
       expires_at: result.expiresAt,
       widget_url: result.widgetUrl,
+      checks,
+      test_mode: request.apiKeyMode === 'test',
     });
   });
 
@@ -438,6 +471,16 @@ function formatSession(sessionId: string) {
     identity_reused: !!session.identity_id,
     identity_id: session.identity_id ?? null,
     verification_link_id: session.verification_link_id ?? null,
+    checks: sessionChecks(session),
+    test_mode: session.test_mode === 1,
+    review: session.review_decision
+      ? {
+          decision: session.review_decision,
+          reason: session.review_reason ?? null,
+          actor: session.review_actor ?? null,
+          reviewed_at: session.reviewed_at,
+        }
+      : null,
   };
 
   if (doc) {
@@ -473,6 +516,7 @@ function formatSession(sessionId: string) {
   }
 
   if (['approved', 'rejected', 'manual_review'].includes(session.state)) {
+    // Automated result. A reviewer's later decision is in `review` and `state`.
     result['risk_score'] = riskService.score(sessionId);
   }
 

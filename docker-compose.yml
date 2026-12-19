@@ -25,6 +25,7 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
       AWS_LIVENESS_ACCESS_KEY_ID: ${AWS_LIVENESS_ACCESS_KEY_ID}
       AWS_LIVENESS_SECRET_ACCESS_KEY: ${AWS_LIVENESS_SECRET_ACCESS_KEY}
+      FACE_COLLECTION_ID: ${FACE_COLLECTION_ID:-kyc-service-faces}
     volumes:
       - kyc_data:/data
     healthcheck:

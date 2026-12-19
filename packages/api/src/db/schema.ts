@@ -30,6 +30,7 @@ export interface DbApiKey {
   created_at: number;
   last_used_at: number | null;
   revoked_at: number | null;
+  mode: 'live' | 'test';
 }
 
 export interface DbSession {
@@ -41,6 +42,13 @@ export interface DbSession {
   redirect_url: string | null;
   identity_id: string | null; // set when this session matched a known kyc_identity
   verification_link_id: string | null; // set when session was created via a verification link
+  checks: string; // JSON array of KycCheck
+  test_mode: number; // 0|1
+  test_outcome: string | null;
+  review_decision: string | null;
+  review_reason: string | null;
+  review_actor: string | null;
+  reviewed_at: number | null;
   created_at: number;
   updated_at: number;
   expires_at: number;

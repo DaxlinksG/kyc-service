@@ -3,14 +3,53 @@ import type { DbSession } from '../db/schema.js';
 import { env } from '../config/env.js';
 import { nanoid } from 'nanoid';
 import { signSessionToken, hashSessionToken } from '../lib/tokenManager.js';
-import { NotFoundError, SessionExpiredError, InvalidStateError } from '../types/errors.js';
-import type { SessionState } from '../config/constants.js';
+import { KycError, NotFoundError, SessionExpiredError, InvalidStateError } from '../types/errors.js';
+import { DEFAULT_CHECKS, type KycCheck, type SessionState } from '../config/constants.js';
 
 export interface CreateSessionOptions {
   merchantId: string;
   externalId?: string;
   metadata?: Record<string, unknown>;
   redirectUrl?: string;
+  /** Steps to run. Defaults to the full flow (document, liveness, address). */
+  checks?: KycCheck[];
+  /** True when created with a kyc_test_ key. */
+  testMode?: boolean;
+}
+
+/** Parse a session's checks column; falls back to the full flow for legacy rows. */
+export function sessionChecks(session: Pick<DbSession, 'checks'> | { checks?: string | null }): KycCheck[] {
+  try {
+    const parsed = JSON.parse(session.checks ?? '');
+    if (Array.isArray(parsed) && parsed.length > 0) return parsed as KycCheck[];
+  } catch { /* legacy row */ }
+  return [...DEFAULT_CHECKS];
+}
+
+/**
+ * Normalise a requested check list: liveness is mandatory, address requires a
+ * document (its name is matched against the ID). Order is fixed so the widget
+ * always runs document → liveness → address.
+ */
+export function normaliseChecks(requested?: string[] | null): KycCheck[] {
+  if (!requested || requested.length === 0) return [...DEFAULT_CHECKS];
+  const set = new Set(requested.map((c) => c.toLowerCase()));
+  for (const c of set) {
+    if (c !== 'document' && c !== 'liveness' && c !== 'address') {
+      throw new InvalidChecksError(`Unknown check "${c}". Allowed: document, liveness, address.`);
+    }
+  }
+  if (!set.has('liveness')) throw new InvalidChecksError('"liveness" is required in every session.');
+  if (set.has('address') && !set.has('document')) {
+    throw new InvalidChecksError('"address" needs "document" — the name on the address proof is matched against the ID.');
+  }
+  return (['document', 'liveness', 'address'] as KycCheck[]).filter((c) => set.has(c));
+}
+
+export class InvalidChecksError extends KycError {
+  constructor(message: string) {
+    super(message, 'INVALID_CHECKS', 422);
+  }
 }
 
 export interface CreatedSession {
@@ -33,8 +72,8 @@ export class SessionService {
     const tokenHash = hashSessionToken(sessionToken);
 
     db.prepare(`
-      INSERT INTO sessions (id, merchant_id, state, session_token_hash, external_id, metadata, redirect_url, expires_at)
-      VALUES (?, ?, 'created', ?, ?, ?, ?, ?)
+      INSERT INTO sessions (id, merchant_id, state, session_token_hash, external_id, metadata, redirect_url, expires_at, checks, test_mode)
+      VALUES (?, ?, 'created', ?, ?, ?, ?, ?, ?, ?)
     `).run(
       sessionId,
       opts.merchantId,
@@ -43,6 +82,8 @@ export class SessionService {
       opts.metadata ? JSON.stringify(opts.metadata) : null,
       opts.redirectUrl ?? null,
       expiresAt,
+      JSON.stringify(opts.checks ?? DEFAULT_CHECKS),
+      opts.testMode ? 1 : 0,
     );
 
     return {
@@ -84,7 +125,8 @@ export class SessionService {
 
   assertCanTransitionTo(session: DbSession, newState: SessionState): void {
     const allowed: Partial<Record<SessionState, SessionState[]>> = {
-      created: ['document_submitted', 'expired'],
+      // Liveness-only sessions go straight from created to selfie_submitted.
+      created: ['document_submitted', 'selfie_submitted', 'expired'],
       document_submitted: ['selfie_submitted', 'expired'],
       selfie_submitted: ['address_submitted', 'processing', 'expired'],
       address_submitted: ['processing', 'expired'],
