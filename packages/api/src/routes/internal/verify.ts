@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { nanoid } from 'nanoid';
 import { getDb } from '../../db/client.js';
 import { SessionService } from '../../services/SessionService.js';
+import { verifySessionToken } from '../../lib/tokenManager.js';
 import type { DbVerificationLink } from '../../db/schema.js';
 
 const sessionService = new SessionService();
@@ -106,7 +107,19 @@ export default async function verifyPageRoute(app: FastifyInstance) {
     }
     const proto = (request.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() ?? request.protocol;
     const apiBase = `${proto}://${request.hostname}`;
-    return reply.type('text/html').send(HTML(token, apiBase));
+    // Send the person back to the merchant's redirect_url when the session has one.
+    // A bad or expired token still renders: the widget shows the proper error.
+    let redirectUrl: string | undefined;
+    try {
+      const { sub } = verifySessionToken(token);
+      const row = getDb().prepare('SELECT redirect_url FROM sessions WHERE id = ?').get(sub) as
+        | { redirect_url: string | null }
+        | undefined;
+      if (row?.redirect_url && /^https?:\/\//i.test(row.redirect_url)) redirectUrl = row.redirect_url;
+    } catch {
+      /* invalid token: no redirect */
+    }
+    return reply.type('text/html').send(HTML(token, apiBase, redirectUrl));
   });
 
   // GET /verify/:slug — no-code verification link (auto-creates session)

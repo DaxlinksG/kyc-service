@@ -35,6 +35,15 @@ export const SESSION_STATES = [
 
 export type SessionState = (typeof SESSION_STATES)[number];
 
+// Steps a session can run. Liveness is always required; address needs a document
+// (the address name is matched against the ID).
+export const KYC_CHECKS = ['document', 'liveness', 'address'] as const;
+export type KycCheck = (typeof KYC_CHECKS)[number];
+export const DEFAULT_CHECKS: KycCheck[] = ['document', 'liveness', 'address'];
+export const TEST_OUTCOMES = ['approved', 'rejected', 'manual_review'] as const;
+export type TestOutcome = (typeof TEST_OUTCOMES)[number];
+export const TEST_KEY_PREFIX = 'kyc_test_';
+
 export const DOCUMENT_TYPES = [
   'PASSPORT',
   'NATIONAL_ID',

@@ -67,8 +67,8 @@ export interface RiskScore {
   factors: {
     documentConfidence: number;
     livenessScore: number;
-    matchScore: number;
-    addressNameMatch: number;
+    matchScore: number | null; // null when the session has no document step
+    addressNameMatch: number | null; // null when the session has no address step
     hardFails: string[];
   };
 }

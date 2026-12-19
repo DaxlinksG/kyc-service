@@ -1,0 +1,38 @@
+# Staging stack for kyc-staging.zeehfi.ca — separate box from production.
+# The api image is built elsewhere and loaded with `docker load` (tag kyc-service:staging).
+services:
+  api:
+    image: kyc-service:staging
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOST: 0.0.0.0
+      STORAGE_PATH: /data/storage
+      DB_PATH: /data/db/kyc.db
+    volumes:
+      - kyc_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+
+volumes:
+  kyc_data:
+  caddy_data:
+  caddy_config:

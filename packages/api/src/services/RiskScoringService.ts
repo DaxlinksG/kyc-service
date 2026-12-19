@@ -3,6 +3,7 @@ import type { DbSelfieCheck, DbAddressCheck, DbSession, DbPepCheck } from '../db
 import type { RiskScore } from '../types/domain.js';
 import { selectBestIdentityDoc } from '../lib/identityDoc.js';
 import { env } from '../config/env.js';
+import { sessionChecks } from './SessionService.js';
 
 // Human-readable explanations, keyed by hard-fail code. Surfaced to testers,
 // merchants, and end users so a rejection/review is never an opaque dead end.
@@ -31,6 +32,9 @@ export class RiskScoringService {
 
     const session = db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId) as DbSession | undefined;
     const identityReused = !!session?.identity_id;
+    const checks = session ? sessionChecks(session) : ['document', 'liveness', 'address'];
+    const hasDocStep = checks.includes('document');
+    const hasAddressStep = checks.includes('address');
 
     // Best identity-bearing document across both sides (barcode-verified > MRZ > OCR).
     // For North American DL/ID cards the authoritative data is the AAMVA barcode on
@@ -55,21 +59,22 @@ export class RiskScoringService {
     // Extract scores (default 0 if not available)
     const documentConfidence = document?.confidence ?? 0;
     const livenessScore = selfie?.liveness_score ?? 0;
-    const matchScore = selfie?.match_score ?? 0;
-    const addressNameMatch = address?.name_match_score ?? 0;
+    // No document step → nothing to match the face against.
+    const matchScore = hasDocStep ? (selfie?.match_score ?? 0) : null;
+    const addressNameMatch = hasAddressStep ? (address?.name_match_score ?? 0) : null;
 
     // Hard fail conditions
     const docParsed = bestDoc?.parsed ?? null;
     if (docParsed?.isExpired) hardFails.push('expired_document');
     if (selfie && !selfie.face_detected) hardFails.push('no_face_in_selfie');
-    if (document && documentConfidence < 0.1) hardFails.push('document_unreadable');
+    if (hasDocStep && document && documentConfidence < 0.1) hardFails.push('document_unreadable');
     // livenessScore === 0 with face_detected=true (e.g. DetectFaces returned 0 quality) is also a fail
     if (livenessScore < 0.3) hardFails.push('liveness_check_failed');
 
     // Face match: the selfie must match the ID document face. Only gate when a face was
     // actually detected in the selfie (no_face_in_selfie covers the missing-face case);
     // a match below the threshold means the selfie is a different person than the ID.
-    if (selfie?.face_detected && matchScore < env.FACE_MATCH_THRESHOLD) hardFails.push('face_mismatch');
+    if (hasDocStep && selfie?.face_detected && (matchScore ?? 0) < env.FACE_MATCH_THRESHOLD) hardFails.push('face_mismatch');
 
     // Passport MUST have MRZ — unless identity is being reused (document already
     // validated in a prior approved session; only liveness is required this time)
@@ -100,7 +105,7 @@ export class RiskScoringService {
     // OCR confidence AND name match so a 0% name match tanks the address contribution.
     const addressConfidence = address?.confidence ?? 0;
     const effectiveAddressScore = address
-      ? addressConfidence * addressNameMatch  // both must be non-zero to contribute
+      ? addressConfidence * (addressNameMatch ?? 0)  // both must be non-zero to contribute
       : 0;
 
     // Identity reuse: document was already validated in a prior approved session.
@@ -108,13 +113,17 @@ export class RiskScoringService {
     const effectiveDocConfidence = identityReused ? Math.max(documentConfidence, 0.9) : documentConfidence;
     const effectiveAddressForScore = identityReused ? 0.9 : effectiveAddressScore;
 
+    // Weights for the full flow: document 0.35, liveness 0.30, face match 0.25,
+    // address 0.10. Steps the session doesn't run drop out and the rest are
+    // re-normalised, so a liveness-only check is judged on liveness alone.
+    const parts: Array<[number, number]> = [[livenessScore, 0.30]];
+    if (hasDocStep) parts.push([effectiveDocConfidence, 0.35], [matchScore ?? 0, 0.25]);
+    if (hasAddressStep) parts.push([effectiveAddressForScore, 0.10]);
+    const weightSum = parts.reduce((a, [, w]) => a + w, 0);
     const baseScore =
       hardFails.length > 0
         ? 0
-        : effectiveDocConfidence * 0.35 +
-          livenessScore * 0.30 +
-          matchScore * 0.25 +
-          effectiveAddressForScore * 0.10;
+        : parts.reduce((a, [v, w]) => a + v * w, 0) / weightSum;
 
     // Separate substantive fraud signals from recoverable capture/quality problems.
     const securityFails = hardFails.filter((f) => !QUALITY_HARD_FAILS.has(f));
@@ -140,6 +149,20 @@ export class RiskScoringService {
     // PEP hit forces manual review regardless of score (unless already rejected/hard-failed)
     if (decision === 'approved' && pepCheck?.result === 'pep_hit') {
       decision = 'manual_review';
+    }
+
+    // Test sessions: the integrator picked the outcome on the liveness step.
+    if (session?.test_mode === 1) {
+      const o = session.test_outcome;
+      decision = o === 'rejected' || o === 'manual_review' ? o : 'approved';
+      if (decision === 'manual_review') {
+        return {
+          score: 0.7,
+          decision,
+          reason: 'Test mode: simulated review.',
+          factors: { documentConfidence, livenessScore, matchScore, addressNameMatch, hardFails },
+        } as RiskScore;
+      }
     }
 
     // Governing reason: the first hard fail explains a reject/review directly; a

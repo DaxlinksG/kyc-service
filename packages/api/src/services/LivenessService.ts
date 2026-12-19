@@ -4,7 +4,7 @@ import {
   CompareFacesCommand,
   GetFaceLivenessSessionResultsCommand,
 } from '@aws-sdk/client-rekognition';
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { getDb } from '../db/client.js';
 import type { DbSelfieCheck, DbDocument } from '../db/schema.js';
@@ -95,11 +95,28 @@ export class LivenessService {
       }
     }
 
+    // Keep the liveness reference frame so the merchant can review the face and,
+    // for Nigeria, run a NIN/BVN face match against it. Non-fatal on failure.
+    let referencePath = '';
+    if (refImageBytes) {
+      try {
+        const session = db.prepare('SELECT merchant_id FROM sessions WHERE id = ?').get(sessionId) as { merchant_id: string } | undefined;
+        if (session) {
+          referencePath = join(session.merchant_id, sessionId, `${selfieId}_reference.jpg`);
+          mkdirSync(join(env.STORAGE_PATH, session.merchant_id, sessionId), { recursive: true });
+          writeFileSync(join(env.STORAGE_PATH, referencePath), Buffer.from(refImageBytes));
+        }
+      } catch (err) {
+        console.warn(`[Liveness] could not store reference image for ${selfieId}:`, err);
+        referencePath = '';
+      }
+    }
+
     db.prepare(`
       UPDATE selfie_checks
-      SET status = 'DONE', face_detected = ?, liveness_score = ?, match_score = ?, updated_at = ?
+      SET status = 'DONE', face_detected = ?, liveness_score = ?, match_score = ?, storage_path = CASE WHEN ? != '' THEN ? ELSE storage_path END, updated_at = ?
       WHERE id = ?
-    `).run(faceDetected ? 1 : 0, livenessScore, matchScore, now, selfieId);
+    `).run(faceDetected ? 1 : 0, livenessScore, matchScore, referencePath, referencePath, now, selfieId);
 
     // Dedup: search the face collection for a prior match under a different identity
     if (faceDetected && refImageBytes) {

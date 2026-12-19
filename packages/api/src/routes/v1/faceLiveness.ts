@@ -7,11 +7,18 @@ import { LivenessService } from '../../services/LivenessService.js';
 import { enqueueJob } from '../../workers/queue.js';
 import { env } from '../../config/env.js';
 import { nanoid } from 'nanoid';
+import { z } from 'zod';
+import { TestModeService } from '../../services/TestModeService.js';
+import { sessionChecks } from '../../services/SessionService.js';
+import { TEST_OUTCOMES } from '../../config/constants.js';
 
 const rekognition = new RekognitionClient({ region: env.AWS_REGION });
 const sts = new STSClient({ region: env.AWS_REGION });
 const sessionService = new SessionService();
 const livenessService = new LivenessService();
+const testMode = new TestModeService();
+
+const completeBodySchema = z.object({ outcome: z.enum(TEST_OUTCOMES).optional() }).optional();
 
 export default async function faceLivenessRoutes(app: FastifyInstance) {
 
@@ -42,6 +49,7 @@ Pass these to the liveness iframe/widget. When the check completes, the widget w
             access_key_id: { type: 'string' },
             secret_access_key: { type: 'string' },
             session_token: { type: 'string' },
+            test_mode: { type: 'boolean', description: 'True for test sessions: no AWS session is created; call /complete with an `outcome` instead of running the camera check.' },
           },
         },
       },
@@ -49,6 +57,33 @@ Pass these to the liveness iframe/widget. When the check completes, the widget w
   }, async (req, reply) => {
     const session = sessionService.getById(req.params.id);
     sessionService.assertNotExpired(session);
+
+    const checks = sessionChecks(session);
+    if (checks.includes('document')) {
+      const hasDoc = getDb().prepare('SELECT 1 FROM documents WHERE session_id = ?').get(req.params.id);
+      if (!hasDoc) {
+        return reply.status(409).send({ error: { code: 'DOCUMENT_REQUIRED', message: 'Upload the ID document before the liveness check.' } });
+      }
+    }
+    // The step we come from: document_submitted, or created for liveness-only sessions.
+    const fromState = checks.includes('document') ? 'document_submitted' : 'created';
+
+    if (session.test_mode === 1) {
+      const testLivenessId = `test_${nanoid(16)}`;
+      getDb().prepare(`
+        INSERT INTO selfie_checks (id, session_id, storage_path, face_liveness_session_id)
+        VALUES (?, ?, '', ?)
+      `).run(`slf_${nanoid(12)}`, req.params.id, testLivenessId);
+      if (session.state === fromState) sessionService.transition(req.params.id, 'selfie_submitted');
+      return reply.status(201).send({
+        face_liveness_session_id: testLivenessId,
+        region: env.AWS_REGION,
+        access_key_id: '',
+        secret_access_key: '',
+        session_token: '',
+        test_mode: true,
+      });
+    }
 
     const result = await rekognition.send(new CreateFaceLivenessSessionCommand({}));
     const faceLivenessSessionId = result.SessionId!;
@@ -60,7 +95,7 @@ Pass these to the liveness iframe/widget. When the check completes, the widget w
       VALUES (?, ?, '', ?)
     `).run(selfieId, req.params.id, faceLivenessSessionId);
 
-    if (session.state === 'document_submitted') {
+    if (session.state === fromState) {
       sessionService.transition(req.params.id, 'selfie_submitted');
     }
 
@@ -83,7 +118,7 @@ Pass these to the liveness iframe/widget. When the check completes, the widget w
   // POST /v1/sessions/face-liveness/:faceLivenessSessionId/complete
   // Called by the liveness iframe after FaceLivenessDetector fires onAnalysisComplete.
   // Enqueues the processing job to fetch results from AWS.
-  app.post<{ Params: { faceLivenessSessionId: string } }>(
+  app.post<{ Params: { faceLivenessSessionId: string }; Body: unknown }>(
     '/sessions/face-liveness/:faceLivenessSessionId/complete',
     {
       preHandler: [(app as any).verifySessionAuth],
@@ -96,6 +131,13 @@ Pass these to the liveness iframe/widget. When the check completes, the widget w
           type: 'object',
           properties: { faceLivenessSessionId: { type: 'string' } },
         },
+        body: {
+          type: 'object',
+          nullable: true,
+          properties: {
+            outcome: { type: 'string', enum: [...TEST_OUTCOMES], description: 'Test sessions only: the decision to simulate. Defaults to `approved`. Ignored for live sessions.' },
+          },
+        },
       },
     },
     async (req, reply) => {
@@ -106,6 +148,11 @@ Pass these to the liveness iframe/widget. When the check completes, the widget w
 
       if (!row) return reply.status(404).send({ error: { code: 'NOT_FOUND', message: 'Liveness session not found' } });
       if (row.session_id !== req.sessionId) return reply.status(403).send({ error: { code: 'FORBIDDEN', message: 'Token not valid for this session' } });
+
+      if (testMode.isTestSession(row.session_id)) {
+        const body = completeBodySchema.parse(req.body ?? undefined);
+        testMode.setOutcome(row.session_id, body?.outcome ?? 'approved');
+      }
 
       enqueueJob('PROCESS_SELFIE', { selfieId: row.id, sessionId: row.session_id });
 

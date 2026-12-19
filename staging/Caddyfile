@@ -1,0 +1,10 @@
+kyc-staging.zeehfi.ca {
+	encode gzip
+	request_body {
+		max_size 25MB
+	}
+	redir /docs /docs/ 301
+	redir /admin /admin/ 301
+	redir /portal /portal/ 301
+	reverse_proxy api:3000
+}

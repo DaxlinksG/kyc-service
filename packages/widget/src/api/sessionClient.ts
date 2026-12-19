@@ -5,9 +5,14 @@ const COMPLETE_TIMEOUT_MS = 30_000; // liveness /complete (backend hits AWS)
 const UPLOAD_TIMEOUT_MS = 120_000;  // file uploads — generous for slow mobile
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+export type KycCheck = 'document' | 'liveness' | 'address';
+export type TestOutcome = 'approved' | 'rejected' | 'manual_review';
+
 export interface SessionStatus {
   id: string;
   state: string;
+  checks?: KycCheck[];
+  test_mode?: boolean;
   document_check?: { id: string; status: string };
   selfie_check?: { id: string; status: string };
   address_check?: { id: string; status: string };
@@ -20,6 +25,7 @@ export interface LivenessSessionData {
   access_key_id: string;
   secret_access_key: string;
   session_token: string;
+  test_mode?: boolean;
 }
 
 export class SessionClient {
@@ -80,10 +86,12 @@ export class SessionClient {
   }
 
   /** Notifies the server that the liveness session is complete — triggers PROCESS_SELFIE job. */
-  async completeFaceLivenessSession(faceLivenessSessionId: string): Promise<void> {
+  async completeFaceLivenessSession(faceLivenessSessionId: string, testOutcome?: TestOutcome): Promise<void> {
     await this.request(
       `/v1/sessions/face-liveness/${faceLivenessSessionId}/complete`,
-      { method: 'POST' },
+      testOutcome
+        ? { method: 'POST', body: JSON.stringify({ outcome: testOutcome }), headers: { 'Content-Type': 'application/json' } }
+        : { method: 'POST' },
       COMPLETE_TIMEOUT_MS,
     );
   }

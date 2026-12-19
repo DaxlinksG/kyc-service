@@ -5,7 +5,7 @@ import React, { useEffect, useState } from 'react';
 // credentialProvider directly without touching Amplify Auth.
 import { FaceLivenessDetectorCore as FaceLivenessDetector } from '@aws-amplify/ui-react-liveness';
 import '@aws-amplify/ui-react/styles.css';
-import type { SessionClient } from '../api/sessionClient.js';
+import type { SessionClient, TestOutcome } from '../api/sessionClient.js';
 
 interface Props {
   client: SessionClient;
@@ -21,6 +21,7 @@ interface LivenessSession {
   access_key_id: string;
   secret_access_key: string;
   session_token: string;
+  test_mode?: boolean;
 }
 
 export function SelfieStep({ client, onNext, onError }: Props) {
@@ -54,6 +55,19 @@ export function SelfieStep({ client, onNext, onError }: Props) {
     }
   };
 
+  const handleTestOutcome = async (outcome: TestOutcome) => {
+    if (!session || completing) return;
+    setCompleting(true);
+    try {
+      await client.completeFaceLivenessSession(session.face_liveness_session_id, outcome);
+      setPhase('done');
+      setTimeout(() => onNext(), 400);
+    } catch (err) {
+      setErrorMsg((err as Error).message ?? 'Could not complete the test check.');
+      setPhase('error');
+    }
+  };
+
   const handleError = (err: Error) => {
     setErrorMsg(err.message ?? 'Liveness check failed. Please try again.');
     setPhase('error');
@@ -82,7 +96,18 @@ export function SelfieStep({ client, onNext, onError }: Props) {
           </div>
         )}
 
-        {phase === 'ready' && session && (
+        {phase === 'ready' && session?.test_mode && (
+          <div className="kyc-test-panel">
+            <p>Test mode: pick the result to simulate. No camera is used.</p>
+            <div className="kyc-test-actions">
+              <button className="kyc-btn kyc-btn-primary" disabled={completing} onClick={() => handleTestOutcome('approved')}>Pass</button>
+              <button className="kyc-btn kyc-btn-secondary" disabled={completing} onClick={() => handleTestOutcome('manual_review')}>Needs review</button>
+              <button className="kyc-btn kyc-btn-secondary" disabled={completing} onClick={() => handleTestOutcome('rejected')}>Fail</button>
+            </div>
+          </div>
+        )}
+
+        {phase === 'ready' && session && !session.test_mode && (
           <FaceLivenessDetector
             key={session.face_liveness_session_id}
             sessionId={session.face_liveness_session_id}

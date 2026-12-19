@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { nanoid } from 'nanoid';
 import { writeFileSync, mkdirSync } from 'fs';
 import { join } from 'path';
-import { SessionService } from '../../services/SessionService.js';
+import { SessionService, sessionChecks } from '../../services/SessionService.js';
 import { validateImageFile } from '../../lib/fileValidator.js';
 import { enqueueJob } from '../../workers/queue.js';
 import { getDb } from '../../db/client.js';
@@ -65,6 +65,12 @@ export default async function addressRoutes(app: FastifyInstance) {
     const sessionId = request.params.id;
     const session = sessionService.getById(sessionId);
     sessionService.assertNotExpired(session);
+
+    if (!sessionChecks(session).includes('address')) {
+      return reply.status(409).send({
+        error: { code: 'CHECK_NOT_REQUESTED', message: 'This session does not include a proof of address step.' },
+      });
+    }
 
     const { buffer: fileBuffer, mimetype, fields: formFields } = await readUploadedFile(request);
     await validateImageFile(fileBuffer, mimetype);

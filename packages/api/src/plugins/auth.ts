@@ -7,13 +7,15 @@ import { UnauthorizedError, ForbiddenError } from '../types/errors.js';
 import { env } from '../config/env.js';
 
 // In-memory LRU-style cache to avoid scrypt on every request
-const apiKeyCache = new Map<string, { merchantId: string; keyId: string; ts: number }>();
+const apiKeyCache = new Map<string, { merchantId: string; keyId: string; mode: 'live' | 'test'; ts: number }>();
 const CACHE_TTL_MS = 60_000;
 
 declare module 'fastify' {
   interface FastifyRequest {
     merchantId?: string;
     apiKeyId?: string;
+    /** 'test' when authenticated with a kyc_test_ key. Undefined for master/session auth. */
+    apiKeyMode?: 'live' | 'test';
     sessionId?: string;
     authScope?: 'merchant' | 'widget';
   }
@@ -41,6 +43,7 @@ export default fp(async function authPlugin(app: FastifyInstance) {
     if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
       request.merchantId = cached.merchantId;
       request.apiKeyId = cached.keyId;
+      request.apiKeyMode = cached.mode;
       request.authScope = 'merchant';
       return;
     }
@@ -60,10 +63,12 @@ export default fp(async function authPlugin(app: FastifyInstance) {
       Math.floor(Date.now() / 1000), valid.id,
     );
 
-    apiKeyCache.set(token, { merchantId: valid.merchant_id, keyId: valid.id, ts: Date.now() });
+    const mode = valid.mode === 'test' ? 'test' : 'live';
+    apiKeyCache.set(token, { merchantId: valid.merchant_id, keyId: valid.id, mode, ts: Date.now() });
 
     request.merchantId = valid.merchant_id;
     request.apiKeyId = valid.id;
+    request.apiKeyMode = mode;
     request.authScope = 'merchant';
   });
 
@@ -109,6 +114,7 @@ export default fp(async function authPlugin(app: FastifyInstance) {
     db.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000), valid.id);
     request.merchantId = valid.merchant_id;
     request.apiKeyId = valid.id;
+    request.apiKeyMode = valid.mode === 'test' ? 'test' : 'live';
     request.authScope = 'merchant';
   });
 
