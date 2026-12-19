@@ -34,7 +34,7 @@ No third-party KYC providers — all processing is self-hosted.
 - **SSH key**: `~/.ssh/kyc-service-key.pem`
 
 ## Key Credentials (EC2 .env)
-- `MASTER_API_KEY=kyc_master_096a542c400f5f0a4f09acffa6beca4b`
+- `MASTER_API_KEY` — in `/opt/kyc-service/.env` only. Never write it in this repo (it is public). Rotated 2026-12-19 after it was found here.
 - `JWT_SECRET` — random 32-byte hex, in `/opt/kyc-service/.env`
 - `.env` path: `/opt/kyc-service/.env` (chmod 600)
 
