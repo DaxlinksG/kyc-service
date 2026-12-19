@@ -20,7 +20,7 @@ const sessionResponseSchema = {
   type: 'object',
   properties: {
     session_id: { type: 'string', example: 'ses_abc123' },
-    session_token: { type: 'string', description: 'Pass this to your frontend widget or upload calls. Expires in 2 hours.' },
+    session_token: { type: 'string', description: 'Pass this to your frontend widget or upload calls, or send it as a hosted link. Lasts SESSION_TOKEN_TTL_HOURS (default 2; set it to SESSION_TTL_HOURS when you send links people open later).' },
     expires_at: { type: 'number', example: 1780180945 },
     widget_url: { type: 'string', example: 'https://kyc.zeehfi.ca/widget?token=eyJ...' },
     checks: { type: 'array', items: { type: 'string' }, example: ['document', 'liveness'] },
