@@ -122,7 +122,7 @@ export function registerAllProcessors(): void {
   });
 
   registerProcessor('DELIVER_WEBHOOK', async ({ deliveryId }) => {
-    await webhookService.deliverWebhook(deliveryId as string);
+    await webhookService.deliverWebhook(deliveryId as string, { requireDue: false });
   });
 
   registerProcessor('SCREEN_PEP', async ({ sessionId }) => {

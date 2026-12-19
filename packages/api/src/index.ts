@@ -3,6 +3,7 @@ import { runMigrations } from './db/migrate.js';
 import { startQueue } from './workers/queue.js';
 import { registerAllProcessors } from './workers/processor.js';
 import { env } from './config/env.js';
+import { startWebhookRetrySweeper, stopWebhookRetrySweeper } from './services/WebhookService.js';
 import { mkdirSync } from 'fs';
 
 async function main() {
@@ -18,6 +19,9 @@ async function main() {
   // Start job queue
   startQueue();
 
+  // Retry failed webhook deliveries whose next_retry_at has passed
+  startWebhookRetrySweeper();
+
   // Build and start server
   const app = await buildApp();
 
@@ -32,6 +36,7 @@ async function main() {
   // Graceful shutdown
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.on(signal, async () => {
+      stopWebhookRetrySweeper();
       await app.close();
       process.exit(0);
     });

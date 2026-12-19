@@ -18,6 +18,11 @@ const envSchema = z.object({
   JOB_POLL_INTERVAL_MS: z.coerce.number().default(500),
   JOB_MAX_CONCURRENCY: z.coerce.number().default(4),
 
+  // Webhook retry sweeper: how often to look for due retries, and the oldest
+  // delivery (by creation time) it will still retry.
+  WEBHOOK_RETRY_SWEEP_MS: z.coerce.number().default(30_000),
+  WEBHOOK_RETRY_MAX_AGE_HOURS: z.coerce.number().default(24),
+
   // AWS Rekognition (face match + liveness)
   AWS_REGION: z.string().default('us-east-1'),
   AWS_ACCESS_KEY_ID: z.string().min(16),
