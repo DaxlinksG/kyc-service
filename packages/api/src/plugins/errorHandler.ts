@@ -35,6 +35,14 @@ export default fp(async function errorHandlerPlugin(app: FastifyInstance) {
       });
     }
 
+    // Other Fastify client errors (empty/malformed JSON body, wrong content type,
+    // payload too large) carry a 4xx status — pass it through instead of a 500.
+    if (typeof error.statusCode === 'number' && error.statusCode >= 400 && error.statusCode < 500) {
+      return reply.status(error.statusCode).send({
+        error: { code: error.code || 'BAD_REQUEST', message: error.message },
+      });
+    }
+
     app.log.error(error);
     return reply.status(500).send({
       error: { code: 'INTERNAL_ERROR', message: 'An internal error occurred' },
