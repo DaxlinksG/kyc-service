@@ -82,7 +82,7 @@ const sessionDetailSchema = {
         status: { type: 'string', enum: ['PENDING', 'PROCESSING', 'DONE', 'FAILED'] },
         document_type: { type: 'string', example: 'PASSPORT' },
         side: { type: 'string', example: 'FRONT' },
-        confidence: { type: 'number', description: '0–1. Confidence in OCR/MRZ extraction quality.' },
+        confidence: { type: 'number', nullable: true, description: '0–1. Confidence in OCR/MRZ extraction quality.' },
         parsed: {
           type: 'object',
           nullable: true,
@@ -98,8 +98,8 @@ const sessionDetailSchema = {
         id: { type: 'string' },
         status: { type: 'string', enum: ['PENDING', 'PROCESSING', 'DONE', 'FAILED'] },
         face_detected: { type: 'boolean' },
-        liveness_score: { type: 'number', description: '0–1. ≥ 0.7 = live person confirmed.' },
-        match_score: { type: 'number', description: '0–1. ≥ 0.6 = selfie matches ID document.' },
+        liveness_score: { type: 'number', nullable: true, description: '0–1. ≥ 0.7 = live person confirmed.' },
+        match_score: { type: 'number', nullable: true, description: '0–1. ≥ 0.6 = selfie matches ID document.' },
       },
     },
     address_check: {
@@ -109,8 +109,8 @@ const sessionDetailSchema = {
         id: { type: 'string' },
         status: { type: 'string', enum: ['PENDING', 'PROCESSING', 'DONE', 'FAILED'] },
         document_type: { type: 'string', example: 'UTILITY_BILL' },
-        name_match_score: { type: 'number', description: '0–1. How closely the name on the address doc matches the ID.' },
-        confidence: { type: 'number', description: '0–1. OCR confidence on the address document.' },
+        name_match_score: { type: 'number', nullable: true, description: '0–1. How closely the name on the address doc matches the ID.' },
+        confidence: { type: 'number', nullable: true, description: '0–1. OCR confidence on the address document.' },
         parsed: {
           type: 'object',
           nullable: true,
